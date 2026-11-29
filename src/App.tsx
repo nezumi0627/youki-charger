@@ -359,7 +359,7 @@ export default function App() {
         <span className="step">STEP 2{capture && " ✓"}</span>
         <h2>メダルを読み取る</h2>
         <p className="flow-hint">1. コマンドをコピー → 2. NFC Tools で送信 → 3. 応答を貼って解析</p>
-        <p className="note">NFC Tools の場所: Other → Advanced NFC commands。iOS版に I/O class の選択はありません（Android版だけの項目です）。応答をコピーできない場合は、メモリ読み取りからダンプ（.bin）を書き出して下の取り込みでも解析できます。</p>
+        <p className="note">NFC Tools の場所: Other → Advanced NFC commands。iOS版に I/O class の選択はありません（Android版だけの項目です）。Logs は全体をそのまま貼ってください（送信コマンドが混ざっていても解析できます）。NFC Tools のメモリ読み取りはメダルに対応していないため使えません。</p>
         {formatPicker}
         <textarea readOnly value={uid ? formatCommands(readCommands, format) : "UIDを入力すると生成されます"} />
         <button disabled={!uid} onClick={() => { copyText(formatCommands(readCommands, format), setCopied, "読込コマンド"); setReadHint("NFC Tools で送信してください。終わったら応答を下の欄に貼って「解析する」を押します。"); }}>
@@ -554,7 +554,7 @@ export default function App() {
             <li><strong>UID を確認する</strong>: NFC Tools の「Read」でメダルを読み、表示された UID を控える</li>
             <li><strong>コマンドを作る</strong>: このページの STEP 1 に UID を入力すると STEP 2 に読込コマンドが表示されるので、「読込コマンドをコピー」を押す（コマンドはこのページで作るものです）</li>
             <li><strong>NFC Tools で送る</strong>: 「Other」→「Advanced NFC commands」を開き（初回は免責の確認ダイアログが出ます）、Data 欄に貼り付けて「Send command」を押し、メダルを iPhone の上部にかざす。<strong>iOS版に I/O class の選択はありません</strong>（Android版だけの項目です）。<strong>認証は1回のかざしの中だけ有効</strong>なので、コマンドは全部まとめて1回で送ってください</li>
-            <li><strong>結果を戻す</strong>: Logs の「Share」から応答を共有・コピーして、STEP 2 に貼り付けて「解析する」を押す。うまくいかない場合は「Read / Edit memory」からダンプ（.bin）を書き出して STEP 2 で取り込んでください</li>
+            <li><strong>結果を戻す</strong>: Logs の「Share」から応答を共有・コピーして、STEP 2 に貼り付けて「解析する」を押す。Logs 全体をそのまま貼って大丈夫です（送信コマンドが混ざっていても解析できます）。NFC Tools のメモリ読み取りはメダルに対応していないため使えません</li>
             <li><strong>書き込みも同じ流れ</strong>: STEP 3 で操作を選ぶと STEP 4 に書込コマンドが出るので、コピーして同じように送ります</li>
           </ol>
         </details>
@@ -569,19 +569,27 @@ export default function App() {
       </section>
 
       <section className="card">
-        <h2>Android: NFC Tools（Android版）で同じ手順</h2>
+        <h2>Android: NFC Tools の使い方と無料範囲</h2>
         <p className="note">
-          Androidでも経路は同じです。このページが作るコマンドを、Android版 NFC Tools の Advanced NFC Commands で実行します
-          （ブラウザの Web NFC は NDEF専用で、メダルの認証・生ページ読み書きには使えないためです）。
+          Androidでは、このページが作るコマンドを Android版 NFC Tools（wakdev）の Advanced NFC Commands で実行します。
+          STEP 1〜4 がその手順です。まず NFC Tools を入れてください（Play ストア、無料）。
+          ブラウザの Web NFC は NDEF 専用で、メダルの認証・生ページ読み書きには使えないため、この経路を使います。
         </p>
         <details>
-          <summary>Android版での使い方と無料範囲</summary>
+          <summary>使い方（初回セットアップと実行の流れ）</summary>
+          <ol>
+            <li><strong>UID を確認する</strong>: NFC Tools の「READ」でメダルを読み、表示された UID を控える</li>
+            <li><strong>コマンドを作る</strong>: このページの STEP 1 に UID を入力すると STEP 2 に読込コマンドが表示されるので、「読込コマンドをコピー」を押す（コマンドはこのページで作るものです）</li>
+            <li><strong>NFC Tools で送る</strong>: 「OTHER」タブ→「Advanced NFC commands」を開き（初回は免責の確認ダイアログが出ます）、画面上部の I/O Class が「NfcA (ISO 14443-3A)」になっていることを確認する（通常は最初からこの選択です）。Data 欄に貼り付けて「Send command」を押し、メダルをスマホの背面にかざす。<strong>認証は1回のかざしの中だけ有効</strong>なので、コマンドは全部まとめて1回で送ってください</li>
+            <li><strong>結果を戻す</strong>: Logs の「Copy to clipboard」で応答をコピーして、STEP 2 に貼り付けて「解析する」を押す。Logs 全体をそのまま貼って大丈夫です（送信コマンドが混ざっていても解析できます）。NFC Tools のメモリ読み取りはメダルに対応していないため使えません</li>
+            <li><strong>書き込みも同じ流れ</strong>: STEP 3 で操作を選ぶと STEP 4 に書込コマンドが出るので、コピーして同じように送ります</li>
+          </ol>
+        </details>
+        <details>
+          <summary>無料で使える機能（2026-11-27 調査）</summary>
           <ul>
-            <li>Play ストアで NFC Tools（wakdev、無料）を入れる</li>
-            <li>NFC Tools の読み取りでメダルの UID を読み、このページの STEP 1 に入力して、STEP 2 の「読込コマンドをコピー」を押す</li>
-            <li>「OTHER」タブから「Advanced NFC commands」を開き、画面上部の I/O Class が「NfcA (ISO 14443-3A)」になっていることを確認する（通常は最初からこの選択です）</li>
-            <li>Data 欄に貼り付け → 送信 → かざす → Logs の応答をこのページに貼る</li>
-            <li>無料範囲: Android版では Advanced Commands は通常機能として追加されており、Pro 限定の表記はありません（無料で使える公算が高いですが未確定）。Pro Edition は別アプリの買い切りで、この用途では不要です</li>
+            <li><strong>無料の公算が高い（未確定）</strong>: Android版では Advanced Commands は通常機能として追加されており、Pro 限定の表記はありません</li>
+            <li><strong>Pro Edition（別アプリ・買い切り）</strong>: このページの用途では不要です</li>
           </ul>
         </details>
       </section>
