@@ -257,13 +257,23 @@ export default function App() {
     try {
       const raw = parseReadResponses(extractHexBytes(verifyPaste));
       const after = await createCapture(raw, uidFromDump(raw), "diagnostic");
-      const ok = bytesEqual(captureCiphertext(after), plan.targetCiphertext);
-      setVerifyResult(
-        ok
-          ? "照合OK: 書き込んだ内容がメダル上のデータと一致しました。"
-          : "照合NG: 目標データと一致しません。メダルを離して、もう一度読み取りからやり直してください。",
-      );
-      if (ok) await adoptCapture(after);
+      const afterCipher = captureCiphertext(after);
+      const ok = bytesEqual(afterCipher, plan.targetCiphertext);
+      if (!ok) {
+        const diffPages = [...new Set(
+          [...afterCipher.keys()]
+            .filter((i) => afterCipher[i] !== plan.targetCiphertext[i])
+            .map((i) => 6 + Math.floor(i / 4)),
+        )];
+        setVerifyResult(
+          `照合NG: 目標データと一致しません（違うページ: ${diffPages.join(", ")}）。` +
+          "ゲーム側で内容が確認できている場合は、書き込み自体は成功しています。" +
+          "Logs を「Clear」してから照合コマンドだけを実行し、その応答を貼り直してみてください。",
+        );
+        return;
+      }
+      setVerifyResult("照合OK: 書き込んだ内容がメダル上のデータと一致しました。");
+      await adoptCapture(after);
     } catch (e) {
       setVerifyResult(e instanceof Error ? e.message : String(e));
     }
@@ -522,7 +532,7 @@ export default function App() {
               <>
                 <label>照合用の読込コマンド（書込み後に、もう一度かざして実行）</label>
                 <textarea readOnly value={formatCommands(plan.verifyCommands, format)} />
-                <button onClick={() => { copyText(formatCommands(plan.verifyCommands, format), setCopied, "照合コマンド"); setWriteHint("NFC Tools で送信し、応答を下の欄に貼って「照合する」を押してください。"); }}>
+                <button onClick={() => { copyText(formatCommands(plan.verifyCommands, format), setCopied, "照合コマンド"); setWriteHint("NFC Tools の Logs を「Clear」してから送信してください（書込み時のログと混ざると解析できません）。終わったら応答を下の欄に貼って「照合する」を押します。"); }}>
                   照合コマンドをコピー
                 </button>
               </>
