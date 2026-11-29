@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { crypt, decryptAndVerify, deriveKeys, verifyChecksums, withChecksums } from "./crypto";
 import { applyYouki, chargeCount, currentId, resetChargeCount } from "./record";
 import { catalogForGame } from "./catalog";
-import { hexToBytes, bytesToHex } from "./bytes";
+import { hexToBytes, bytesToHex, concatBytes } from "./bytes";
 import { createCapture, summarize, uidFromDump } from "./dump";
 import { buildReadCommands, formatCommands, parseReadResponses } from "./commands";
 
@@ -142,5 +142,44 @@ describe("dump + commands round trip", () => {
     expect(commands[2]).toBe("1B73D87A65");
     expect(commands.length).toBe(15);
     expect(formatCommands(["60", "1B73D87A65", "3006"], "tools")).toBe("60,1B:73:D8:7A:65,30:06");
+  });
+
+  test("log paste with command echo (250 / 223 bytes) parses", async () => {
+    const raw = new Uint8Array(180);
+    raw.set([0x04, 0xec, 0xda, 0x6e, 0x02, 0xfe, 0x4e, 0x80, 0x8d], 0);
+    raw[3] = 0x88 ^ 0x04 ^ 0xec ^ 0xda;
+    raw[8] = 0x02 ^ 0xfe ^ 0x4e ^ 0x80;
+    raw.set([0xf5, 0x10, 0x12, 0x00, 0x42, 0x41, 0x42, 0x4f, 0, 1, 0, 1], 12);
+    raw.set(realCipher, 24);
+
+    const version = new Uint8Array([0x00, 0x04, 0x04, 0x00, 0x00, 0x00, 0x0f, 0x03]);
+    const readResponses = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 41].map((page) =>
+      raw.slice(page * 4, page * 4 + 16),
+    );
+    const responses: Uint8Array[] = [version, raw.slice(0, 16), hexToBytes("BEEF"), ...readResponses];
+    const commands = (await buildReadCommands(realUID)).map((c) => hexToBytes(c));
+    expect(commands.length).toBe(responses.length);
+
+    // Interleaved command/response pairs, as in the NFC Tools Log.
+    const interleaved = concatBytes(...commands.flatMap((c, i) => [c, responses[i]]));
+    expect(interleaved.length).toBe(250);
+    expect(parseReadResponses(interleaved)).toEqual(raw);
+
+    // All commands first, then all responses.
+    const concatenated = concatBytes(...commands, ...responses);
+    expect(concatenated.length).toBe(250);
+    expect(parseReadResponses(concatenated)).toEqual(raw);
+
+    // Verify sequence with echo: PWD_AUTH + 12 READs.
+    const verifyCommands = commands.slice(2);
+    const verifyResponses = responses.slice(2);
+    const verifyInterleaved = concatBytes(...verifyCommands.flatMap((c, i) => [c, verifyResponses[i]]));
+    expect(verifyInterleaved.length).toBe(223);
+    expect(parseReadResponses(verifyInterleaved)).toEqual(raw);
+
+    // A corrupted echo must not parse.
+    const corrupted = new Uint8Array(interleaved);
+    corrupted[0] = 0x61;
+    expect(() => parseReadResponses(corrupted)).toThrow();
   });
 });
