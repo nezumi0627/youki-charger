@@ -15,7 +15,7 @@
  */
 import { crypt, deriveKeys } from "./crypto";
 import { RAW_LENGTH, captureCiphertext, isWritable, type MedalCapture } from "./dump";
-import { bytesEqual, bytesToHex } from "./bytes";
+import { bytesEqual, bytesToHex, concatBytes } from "./bytes";
 
 /** Pages read with READ (0x30, 16 bytes each) to assemble the 180-byte raw dump. */
 export const READ_PAGES = [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 41];
@@ -61,13 +61,87 @@ function sliceReads(bytes: Uint8Array, offset: number): Uint8Array {
   return assembleFromReads(reads);
 }
 
+/** [command length, response length] per step of the full read sequence. */
+const READ_SEGMENTS: [number, number][] = [
+  [1, 8], // GET_VERSION -> 8 bytes
+  [2, 16], // READ page 0 -> 16 bytes
+  [5, 2], // PWD_AUTH -> PACK (2 bytes)
+  ...READ_PAGES.map((): [number, number] => [2, 16]),
+];
+/** [command length, response length] per step of the verify sequence. */
+const VERIFY_SEGMENTS: [number, number][] = [
+  [5, 2], // PWD_AUTH -> PACK (2 bytes)
+  ...READ_PAGES.map((): [number, number] => [2, 16]),
+];
+
+function isReadCommand(seg: number, cmdBytes: Uint8Array): boolean {
+  if (seg === 0) return cmdBytes[0] === 0x60;
+  if (seg === 1) return cmdBytes[0] === 0x30 && cmdBytes[1] === 0x00;
+  if (seg === 2) return cmdBytes[0] === 0x1b;
+  return cmdBytes[0] === 0x30 && cmdBytes[1] === READ_PAGES[seg - 3];
+}
+
+function isVerifyCommand(seg: number, cmdBytes: Uint8Array): boolean {
+  if (seg === 0) return cmdBytes[0] === 0x1b;
+  return cmdBytes[0] === 0x30 && cmdBytes[1] === READ_PAGES[seg - 1];
+}
+
+/**
+ * NFC Tools' Log (confirmed on iOS, 2026-11-29 field report) contains the
+ * sent commands alongside the responses, so a pasted full read log extracts
+ * to 250 bytes instead of 218. Strips the command echo — either interleaved
+ * command/response pairs or all commands followed by all responses — after
+ * verifying every echoed command against the expected sequence. Returns
+ * null when the input does not match either layout exactly.
+ */
+function stripCommandEcho(
+  bytes: Uint8Array,
+  segments: [number, number][],
+  isCommand: (seg: number, cmdBytes: Uint8Array) => boolean,
+): Uint8Array | null {
+  const total = segments.reduce((n, [c, r]) => n + c + r, 0);
+  if (bytes.length !== total) return null;
+  // Layout A: interleaved command/response pairs.
+  {
+    const responses: Uint8Array[] = [];
+    let off = 0;
+    let ok = true;
+    for (let i = 0; i < segments.length; i++) {
+      const [cl, rl] = segments[i];
+      if (!isCommand(i, bytes.slice(off, off + cl))) { ok = false; break; }
+      responses.push(bytes.slice(off + cl, off + cl + rl));
+      off += cl + rl;
+    }
+    if (ok) return concatBytes(...responses);
+  }
+  // Layout B: all commands first, then all responses.
+  {
+    let off = 0;
+    let ok = true;
+    for (let i = 0; i < segments.length; i++) {
+      const [cl] = segments[i];
+      if (!isCommand(i, bytes.slice(off, off + cl))) { ok = false; break; }
+      off += cl;
+    }
+    if (ok) return bytes.slice(off);
+  }
+  return null;
+}
+
 /**
  * Parses bytes extracted from pasted NFC Tools output into the 180-byte raw dump.
  * Accepts: the full read sequence's responses (218 bytes), a verify sequence's
  * responses (2 PACK + 192 = 194 bytes), just the 12 read responses (192 bytes),
- * or a raw dump (180 bytes, e.g. from NFC Tools' memory-dump export).
+ * a raw dump (180 bytes), or a full NFC Tools Log paste that still contains
+ * the sent commands (250 / 223 bytes; the echo is stripped and verified).
+ * Note: NFC Tools' own memory read reports Yo-kai medals as unsupported
+ * (field report 2026-11-29), so the Log paste is the primary route.
  */
-export function parseReadResponses(bytes: Uint8Array): Uint8Array {
+export function parseReadResponses(input: Uint8Array): Uint8Array {
+  const bytes =
+    stripCommandEcho(input, READ_SEGMENTS, isReadCommand) ??
+    stripCommandEcho(input, VERIFY_SEGMENTS, isVerifyCommand) ??
+    input;
   if (bytes.length === 218) {
     if (!(bytes[0] === 0 && bytes[1] === 4 && bytes[2] === 4 && bytes[6] === 0x0f && bytes[7] === 3)) {
       throw new Error("GET_VERSIONがNTAG213と一致しません");
@@ -86,7 +160,7 @@ export function parseReadResponses(bytes: Uint8Array): Uint8Array {
   if (bytes.length === 192) return sliceReads(bytes, 0);
   if (bytes.length === RAW_LENGTH) return new Uint8Array(bytes);
   throw new Error(
-    `応答のバイト数が想定と違います（${bytes.length}バイト）。読込コマンド全体の応答を貼るか、NFC Toolsのダンプ書き出し（.bin）を取り込んでください。`,
+    `応答のバイト数が想定と違います（${bytes.length}バイト）。NFC Tools の Logs 全体（送信コマンドを含む）をそのまま貼ってください。`,
   );
 }
 
