@@ -128,16 +128,70 @@ function stripCommandEcho(
   return null;
 }
 
+type StreamKind = "ver" | "read" | "auth" | "write";
+
 /**
- * Parses bytes extracted from pasted NFC Tools output into the 180-byte raw dump.
- * Accepts: the full read sequence's responses (218 bytes), a verify sequence's
- * responses (2 PACK + 192 = 194 bytes), just the 12 read responses (192 bytes),
- * a raw dump (180 bytes), or a full NFC Tools Log paste that still contains
- * the sent commands (250 / 223 bytes; the echo is stripped and verified).
- * Note: NFC Tools' own memory read reports Yo-kai medals as unsupported
- * (field report 2026-11-29), so the Log paste is the primary route.
+ * Walks a byte stream as NFC Tools command/response pairs, tolerating stray
+ * bytes (resyncs by skipping one byte). Command lengths and response lengths
+ * are fixed per opcode: GET_VERSION 1->8, READ 2->16, PWD_AUTH 5->2,
+ * WRITE 6->1 (ACK). Returns the responses in order, tagged by command kind.
  */
-export function parseReadResponses(input: Uint8Array): Uint8Array {
+function scanStream(bytes: Uint8Array): { kind: StreamKind; response: Uint8Array }[] {
+  const out: { kind: StreamKind; response: Uint8Array }[] = [];
+  let i = 0;
+  while (i < bytes.length) {
+    const b = bytes[i];
+    if (b === 0x60 && i + 9 <= bytes.length) {
+      out.push({ kind: "ver", response: bytes.slice(i + 1, i + 9) });
+      i += 9;
+    } else if (b === 0x1b && i + 7 <= bytes.length) {
+      out.push({ kind: "auth", response: bytes.slice(i + 5, i + 7) });
+      i += 7;
+    } else if (b === 0x30 && i + 18 <= bytes.length) {
+      out.push({ kind: "read", response: bytes.slice(i + 2, i + 18) });
+      i += 18;
+    } else if (b === 0xa2 && i + 7 <= bytes.length) {
+      out.push({ kind: "write", response: bytes.slice(i + 6, i + 7) });
+      i += 7;
+    } else {
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * NFC Tools' Log accumulates across runs until cleared, so a pasted verify
+ * log can contain the read and write runs too (field report 2026-12-01:
+ * 508 bytes = read 250 + write 35 + verify 223). Finds the LAST complete
+ * read or verify sequence in the stream and returns its concatenated
+ * responses (218 / 194 bytes) for exact parsing, or null when there is none.
+ */
+function extractLastSequence(bytes: Uint8Array): Uint8Array | null {
+  const resps = scanStream(bytes);
+  const kinds = resps.map((r) => r.kind);
+  let best: { start: number; end: number; readSeq: boolean } | null = null;
+  for (let s = 0; s < resps.length; s++) {
+    if (kinds[s] === "ver" && s + 15 <= resps.length) {
+      const w = kinds.slice(s, s + 15);
+      if (w[1] === "read" && w[2] === "auth" && w.slice(3).every((k) => k === "read")) {
+        if (!best || s + 15 > best.end || (s + 15 === best.end && !best.readSeq)) {
+          best = { start: s, end: s + 15, readSeq: true };
+        }
+      }
+    }
+    if (kinds[s] === "auth" && s + 13 <= resps.length) {
+      const w = kinds.slice(s, s + 13);
+      if (w.slice(1).every((k) => k === "read")) {
+        if (!best || s + 13 > best.end) best = { start: s, end: s + 13, readSeq: false };
+      }
+    }
+  }
+  if (!best) return null;
+  return concatBytes(...resps.slice(best.start, best.end).map((r) => r.response));
+}
+
+function parseExactResponses(input: Uint8Array): Uint8Array {
   const bytes =
     stripCommandEcho(input, READ_SEGMENTS, isReadCommand) ??
     stripCommandEcho(input, VERIFY_SEGMENTS, isVerifyCommand) ??
@@ -162,6 +216,32 @@ export function parseReadResponses(input: Uint8Array): Uint8Array {
   throw new Error(
     `応答のバイト数が想定と違います（${bytes.length}バイト）。NFC Tools の Logs 全体（送信コマンドを含む）をそのまま貼ってください。`,
   );
+}
+
+/**
+ * Parses bytes extracted from pasted NFC Tools output into the 180-byte raw dump.
+ * Accepts: the full read sequence's responses (218 bytes), a verify sequence's
+ * responses (2 PACK + 192 = 194 bytes), just the 12 read responses (192 bytes),
+ * a raw dump (180 bytes), a full NFC Tools Log paste that still contains
+ * the sent commands (250 / 223 bytes; the echo is stripped and verified), or
+ * an accumulated Log holding several runs (the last complete sequence wins).
+ * Note: NFC Tools' own memory read reports Yo-kai medals as unsupported
+ * (field report 2026-11-29), so the Log paste is the primary route.
+ */
+export function parseReadResponses(input: Uint8Array): Uint8Array {
+  try {
+    return parseExactResponses(input);
+  } catch (firstError) {
+    const candidate = extractLastSequence(input);
+    if (candidate) {
+      try {
+        return parseExactResponses(candidate);
+      } catch {
+        // Fall through to the original error, which names the pasted size.
+      }
+    }
+    throw firstError;
+  }
 }
 
 export interface WritePlan {
